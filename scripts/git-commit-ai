@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# git-commit-ai — Generate a conventional commit message from staged diff using Gemini
+set -euo pipefail
+
+API_KEY="${GOOGLE_API_KEY:-}"
+if [[ -z "$API_KEY" ]]; then
+  echo "❌ Set GOOGLE_API_KEY environment variable" >&2
+  exit 1
+fi
+
+DIFF=$(git diff --cached)
+if [[ -z "$DIFF" ]]; then
+  echo "❌ No staged changes. Run 'git add .' first." >&2
+  exit 1
+fi
+
+echo "🤖 Analyzing diff with Gemini..." >&2
+
+PROMPT="Generate a single git commit message following the Conventional Commits spec (feat/fix/docs/style/refactor/test/chore). 
+
+Rules:
+- Format: type(scope): description
+- Max 72 chars for the subject line
+- Use imperative mood (\"add\" not \"added\")
+- No period at end
+- If significant, add a blank line then a brief body explaining WHY
+- Output ONLY the commit message, nothing else
+
+Git diff:
+$DIFF"
+
+ESCAPED=$(echo "$PROMPT" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read()))")
+
+RESPONSE=$(curl -s -X POST \
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=$API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "{\"contents\":[{\"parts\":[{\"text\":$ESCAPED}]}]}")
+
+MSG=$(echo "$RESPONSE" | python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+print(data['candidates'][0]['content']['parts'][0]['text'].strip())
+")
+
+echo ""
+echo "📝 Generated commit message:"
+echo "─────────────────────────────"
+echo "$MSG"
+echo "─────────────────────────────"
+
+if [[ "${1:-}" == "--commit" ]]; then
+  echo ""
+  read -p "Commit with this message? [y/N] " confirm
+  if [[ "$confirm" == "y" || "$confirm" == "Y" ]]; then
+    git commit -m "$MSG"
+    echo "✅ Committed!"
+  else
+    echo "Cancelled."
+  fi
+fi

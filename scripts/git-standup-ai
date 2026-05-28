@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# git-standup-ai — Generate a standup update from recent commits using Gemini
+set -euo pipefail
+
+API_KEY="${GOOGLE_API_KEY:-}"
+if [[ -z "$API_KEY" ]]; then
+  echo "❌ Set GOOGLE_API_KEY environment variable" >&2
+  exit 1
+fi
+
+SINCE="${1:-yesterday}"
+COMMITS=$(git log --since="$SINCE" --oneline --author="$(git config user.name)" 2>/dev/null)
+
+if [[ -z "$COMMITS" ]]; then
+  echo "No commits found since $SINCE"
+  exit 0
+fi
+
+echo "🤖 Generating standup from commits..." >&2
+
+PROMPT="Convert these git commits into a concise standup update (Yesterday/Today/Blockers format).
+Keep it natural, human-sounding, not robotic. Max 3 bullet points per section.
+
+Commits:
+$COMMITS
+
+Output format:
+Yesterday: [what was done]
+Today: [what's planned, inferred from yesterday's work direction]  
+Blockers: None (or list if inferable from commits)"
+
+ESCAPED=$(echo "$PROMPT" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read()))")
+
+RESPONSE=$(curl -s -X POST \
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=$API_KEY" \
+  -H "Content-Type: application/json" \
+  -d "{\"contents\":[{\"parts\":[{\"text\":$ESCAPED}]}]}")
+
+echo "$RESPONSE" | python3 -c "
+import sys, json
+data = json.load(sys.stdin)
+print(data['candidates'][0]['content']['parts'][0]['text'].strip())
+"
